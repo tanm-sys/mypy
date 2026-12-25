@@ -4363,6 +4363,25 @@ class ExpressionChecker(ExpressionVisitor[Type], ExpressionCheckerSharedApi):
             )
             return None if w.has_new_errors() else member
 
+    def _operator_ordering_type(self, typ: Type) -> ProperType:
+        """Effective runtime type of an operand for operator dispatch ordering.
+
+        For class objects, operators are dispatched on the metaclass, so the
+        runtime type of the operand is the metaclass rather than the class.
+        """
+        typ = get_proper_type(typ)
+        if isinstance(typ, CallableType) and isinstance(typ.fallback, Instance):
+            # The type of a class object is its metaclass; the fallback of a
+            # class object callable is exactly that.
+            if any(cls.fullname == "builtins.type" for cls in typ.fallback.type.mro):
+                return typ.fallback
+        elif isinstance(typ, TypeType) and isinstance(typ.item, Instance):
+            meta = typ.item.type.metaclass_type
+            if meta is not None:
+                return meta
+            return self.named_type("builtins.type")
+        return typ
+
     def lookup_definer(self, typ: Instance, attr_name: str) -> str | None:
         """Returns the name of the class that contains the actual definition of attr_name.
 
@@ -4418,6 +4437,12 @@ class ExpressionChecker(ExpressionVisitor[Type], ExpressionCheckerSharedApi):
         # We store the determined order inside the 'variants_raw' variable,
         # which records tuples containing the method, base type, and the argument.
 
+        # When an operand is a class object, the operator methods are looked up on
+        # its metaclass, so the ordering rules below must compare the runtime types
+        # of the operands themselves (the metaclasses), not the classes.
+        left_ord = self._operator_ordering_type(left_type)
+        right_ord = self._operator_ordering_type(right_type)
+
         if op_name in operators.op_methods_that_shortcut and is_same_type(left_type, right_type):
             # When we do "A() + A()", for example, Python will only call the __add__ method,
             # never the __radd__ method.
@@ -4431,18 +4456,18 @@ class ExpressionChecker(ExpressionVisitor[Type], ExpressionCheckerSharedApi):
                 # Checking (A implies B) using the logically equivalent (not A or B), where
                 #    A: left and right are both `Instance` objects
                 #    B: right's __rop__ method is different from left's __op__ method
-                not (isinstance(left_type, Instance) and isinstance(right_type, Instance))
+                not (isinstance(left_ord, Instance) and isinstance(right_ord, Instance))
                 or (
-                    self.lookup_definer(left_type, op_name)
-                    != self.lookup_definer(right_type, rev_op_name)
+                    self.lookup_definer(left_ord, op_name)
+                    != self.lookup_definer(right_ord, rev_op_name)
                     and (
-                        left_type.type.alt_promote is None
-                        or left_type.type.alt_promote.type is not right_type.type
+                        left_ord.type.alt_promote is None
+                        or left_ord.type.alt_promote.type is not right_ord.type
                     )
                 )
             )
             # Note: use `covers_at_runtime` instead of `is_subtype` (#19006)
-            and covers_at_runtime(right_type, left_type)
+            and covers_at_runtime(right_ord, left_ord)
         ):
             # When we do "A() + B()" where B is a subclass of A, we'll actually try calling
             # B's __radd__ method first, but ONLY if B explicitly defines or overrides the

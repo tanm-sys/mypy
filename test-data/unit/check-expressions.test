@@ -704,6 +704,37 @@ assert_type(tupX + size, Size)
 
 [builtins fixtures/tuple-typeshed.pyi]
 
+[case testReverseBinaryOperatorMetaclass]
+# Reflected methods of class objects take priority based on the metaclass
+# hierarchy, mirroring the rule for instances (#22377).
+class LeftMeta(type):
+    def __mul__(cls, other: object) -> int: ...
+class RightMeta(LeftMeta):
+    def __rmul__(cls, other: object) -> str: ...
+class A(metaclass=LeftMeta): ...
+class B(metaclass=RightMeta): ...
+s: str
+n: int
+s = A * B
+n = A * B  # E: Incompatible types in assignment (expression has type "str", variable has type "int")
+n = B * A
+s = B * A  # E: Incompatible types in assignment (expression has type "int", variable has type "str")
+class Plain: ...
+s = Plain * B
+
+[case testReverseBinaryOperatorMetaclassInherited]
+# No priority when the reflected method is inherited rather than overridden.
+class LeftMeta2(type):
+    def __mul__(cls, other: object) -> int: ...
+    def __rmul__(cls, other: object) -> str: ...
+class RightMeta2(LeftMeta2): ...
+class A2(metaclass=LeftMeta2): ...
+class B2(metaclass=RightMeta2): ...
+s: str
+n: int
+n = A2 * B2
+s = A2 * B2  # E: Incompatible types in assignment (expression has type "int", variable has type "str")
+
 [case testBinaryOperatorWithAnyRightOperand]
 from typing import Any, cast
 class A: pass
